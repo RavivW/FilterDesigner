@@ -1,0 +1,217 @@
+Filter Designer
+Install:  pip install -r requirements.txt
+Run:      python filter_app.py
+Files (keep in the same folder): filter_app.py designer.py schematics.py mna.py filterlib.py
+
+Notch stages (Chebyshev II / elliptic, active):
+  "4 op-amps"  - state-variable (KHN) + summing amplifier: any Q, gain adjustable.
+  "1 op-amp"   - one op-amp per stage (C1/C2 + R1/R2/R3, divider Rb1/Rb2 on the + input,
+                 Cn for LPF / Rn for HPF). Stage gain <= 0.95, practical Q up to ~8 (resistor spread ~ Q^2);
+                 high-order elliptic filters (very high Q) are refused with a message -> use the 4 op-amp option.
+  "1 OA twin-T" - bridged twin-T with bootstrap (non-inverting op-amp, gain K = 1 + Ra/Rb, usually 2-4):
+                 LPF: R1,R2,C3,C4,R3 + C1 to output + shunt C2||R4; HPF = the R<->C dual. Gain >= 1 possible,
+                 resistor/capacitor spread small even for high Q. Very high Q (elliptic order >= 7) is limited
+                 by component tolerance, not by the topology.
+
+Passive LC ladders with transmission zeros (Chebyshev II / elliptic) - v1.6:
+  odd orders only (3, 5, 7, ...). 'pi' = shunt C first with L||C resonators in the series arms;
+  'T' = series L first with series L-C resonators in the shunt arms; HPF = s -> 1/s dual.
+  Synthesis is exact (zero-shifting, error ~1e-12 dB with unrounded values); the E-series values are tuned
+  automatically, but the stop-band notches and the pass-band of high orders are very sensitive to L/C
+  tolerance: use E96 (or type exact values in the components window).
+  Chebyshev II: orders 3 and 5 only - for n >= 7 no all-positive ladder exists in this topology (message is shown).
+
+Band-pass / band-stop (BPF / BSF) - v1.7, passive LC only (active = next step):
+  F1, F2 = band edges (centre = geometric mean). Butterworth: attenuation 'Att.' at F1/F2; Chebyshev: ripple edge; Bessel: -3 dB.
+  The LP prototype of order n gives 2n poles (LP -> BP: s -> (s^2+w0^2)/(B s); BS: inverse). Exact synthesis, then the L/C
+  values are tuned among neighbouring E-series values (check the 'max error' note).
+  From spec: BPF needs Fs1 < F1 and Fs2 > F2; BSF needs F1 < Fs1 < Fs2 < F2.
+  Narrow bands need fine values: E96 is fine up to Q~5 (centre/bandwidth); Q~10 and band-stop filters: expect 1-3 dB
+  deviation near the skirts - trim the values in the components window. Chebyshev II / elliptic BPF/BSF: later step.
+
+v1.8 - active BPF / BSF:
+  BPF: every pair of transformed poles becomes an MFB band-pass biquad (1 op-amp, inverting; stage Q up to ~10-15 is practical,
+       R2 gets very small at high Q). Low-Q stages cannot provide gain (limit 2Q^2): their gain is reduced and the others compensate;
+       if the total still falls short a note shows the real overall gain. A very wide band (< 1 octave centre/bandwidth) is better
+       built as LPF + HPF cascade (planned).
+  BSF: every biquad is a state-variable notch (4 op-amps) with its zeros at the centre frequency.
+  Resistors are tuned among neighbouring standard values against the ideal cascade response; a narrow BSF (Q >= 5) needs
+  careful trimming of R4/R5/R6/R7 in the components window (notch frequency within ~0.1 %).
+
+v1.9 - digital IIR (Implementation = Digital IIR):
+  Cascade of biquads (SOS) designed with the bilinear transform (pre-warped) from the same specification as the analog filters
+  (Butterworth / Chebyshev / Chebyshev II / elliptic / Bessel; LPF / HPF / BPF / BSF; manual order or from spec).
+  Sampling rate fs and coefficient format: float64, float32, Q15 (Q2.14, int16) or Q31 (Q2.30, int32).
+  Every biquad is normalised to max|b| = 1; the product of the gains is the output gain G (float).
+  The components window shows the coefficients (editable, arrows = 1 LSB); Verification compares the quantised filter with float64
+  and checks stability; the pulse tab runs the quantised filter sample by sample (zero-order hold between samples).
+  'Export coefficients' writes a text file: CSV, integer table for Q formats, and a ready C function (Direct Form II transposed,
+  float or 64-bit accumulators) for Arduino / ESP32.
+  Narrow bands at a low f/fs ratio or elliptic filters in Q15 can fail the check: use more bits (Q31 / float32) or a higher-order cascade.
+
+v2.0 - Digital FIR
+------------------
+Implementation = "Digital FIR" works for ALL four responses (LPF, HPF, BPF, BSF).
+The filter always has an ODD number of taps (type I, symmetric): this is what allows
+HPF and BSF. Even tap counts are bumped by one.
+* Linear phase = constant group delay of (N-1)/2 samples (the main advantage of FIR).
+* Edges: F0 (F2) = pass-band edges, Fh (Fh2) = stop-band edges, Ripple = pass-band p-p,
+  Att. = stop-band attenuation.
+* Methods (the "FIR method" menu): Kaiser, Hamming, Hann, Blackman, Rectangular windows,
+  Equiripple (Parks-McClellan) and Least squares.
+  Window methods have a fixed attenuation (Hann ~44, Hamming ~53, Blackman ~74 dB); the
+  Verification tab reports honestly when the spec is not met. Kaiser/equiripple reach any value.
+* "From spec" computes the number of taps; "Manual" takes your tap count (Taps = box).
+* Coefficient formats: float64, float32, Q15 (Q1.15) and Q31 (Q1.31); a power-of-two scale
+  is moved into the gain G.
+* Components window shows the taps read-only; "Export coefficients" writes text / CSV / C code
+  (C compiled with gcc -Wall for float32, Q15, Q31; not tested on hardware).
+
+v2.1 - passive Chebyshev II / elliptic BPF
+-------------------------------------------
+Response = BPF, Implementation = Passive LC, Approximation = Elliptic or Chebyshev II.
+* The odd-order low-pass ladder with finite zeros is mapped by s -> (s^2+w0^2)/(B s). Every LP resonator
+  arm becomes TWO resonators (Foster form): L||C in a series arm -> two L||C in series; series L-C in a
+  shunt arm -> two series L-C branches in parallel. One LP zero therefore gives a zero pair below and
+  above the band (2n poles, n zeros pairs). Unrounded synthesis error < 1e-10 dB.
+* Elliptic: F1/F2 = edges of the ripple band. Chebyshev II: from spec F1/F2 = pass-band edges (Att. at F),
+  Fs1/Fs2 = stop-band edges; manual order F1/F2 = edges where attenuation reaches Rs.
+* Even order is raised by one (From spec) or refused (Manual). L/C rounding is tuned against the ideal
+  down to the stop-band attenuation. Notches are tolerance sensitive: use E96 (E24 is usually not
+  enough for narrow bands). BSF and active versions with zeros are still not available.
+
+v2.2 - passive Chebyshev II / elliptic BSF
+-------------------------------------------
+Response = BSF, Implementation = Passive LC, Approximation = Elliptic or Chebyshev II (odd prototype order).
+* Mapping s -> B^2 s/(s^2+w0^2) (shunt C -> series L-C; series L -> parallel L||C); every LP zero arm becomes
+  a pair of resonators (Foster form), giving a zero pair on each side of the notch. Unrounded synthesis
+  error < 1e-10 dB (orders 3, 5, 7; pi and T).
+* F1/F2 = pass-band edges (elliptic: ripple-band edges), Fs1/Fs2 = stop-band edges inside the notch.
+* Verification adds "Stop-band attenuation outside the stop edges". Narrow notches (Q > ~10) need E96 or
+  better and fine tuning in the components window; E24 is only adequate for wide stop bands.
+* Active versions of Chebyshev II / elliptic BPF/BSF are still not available.
+
+v2.3 - Microstrip PCB filters (1 - 50 GHz)
+-------------------------------------------
+Button "Microstrip PCB filters (1-50 GHz) ..." in the main window (or: python pcb_gui.py).
+* Substrates: FR4, RO4350B, RO4003C, RO3003, MEGTRON 6 (R-5775 N, K/G), MEGTRON 7 (R-5785 N, GE) or Custom;
+  Dk, loss tangent, thickness, copper thickness and roughness are editable. Library values are typical
+  datasheet numbers (quoted at 10-14 GHz), not guaranteed values. FR4 is meant for <= ~5 GHz.
+* Filters: stepped-impedance LPF (shunt C = low-Z line, series L = high-Z line) and parallel-coupled-line BPF
+  (Matthaei/Pozar J-inverter design, narrow band, FBW < ~40 %).
+* Engine (pcb.py): quasi-static MoM field solver for single / coupled microstrip (checked against Hammerstad-
+  Jensen within 0.4 %), Kobayashi dispersion, conductor (roughness) and dielectric loss. The response is a
+  cascaded ABCD model with separate even / odd mode velocities. Section lengths are tuned on that model.
+* Manufacturing limits: min trace width limits the high impedance of the LPF (Zh is reduced and noted); gaps
+  and widths below the limits are reported as warnings.
+* NOT modelled: step / T-junction / bend / port discontinuities, radiation and surface waves. Confirm with an
+  EM simulation (openEMS) before manufacturing, especially above ~10 GHz.
+* Export: table of widths / gaps / lengths and copper rectangles as CSV.
+
+
+v2.4 - openEMS validation script
+--------------------------------
+In the microstrip PCB window press "Export openEMS script (validation) ...".  It writes NAME.py and NAME_model.csv.
+  python NAME.py          builds the geometry, prints the mesh size, writes NAME_sim/NAME_geometry.xml (open with AppCSXCAD)
+  python NAME.py --run    simulates (FDTD), writes NAME_result.csv and NAME_compare.png (openEMS vs ABCD model)
+Copper is a PEC sheet (t = 0, lossless), so compare with the "PEC, t=0" model curves; dielectric loss is included (kappa at centre frequency).
+Run it with the Python that has openEMS (e.g. WSL2: ~/opt/openEMS/venv).  Check the mesh size first, then --run.
+
+v2.5 - layout fix (found by the first openEMS run)
+--------------------------------------------------
+Parallel-coupled BPF layout: in-line strips of the same row used to touch each other (a DC short from input to resonator 2, so no
+stop band in openEMS).  They are now separated by an end gap g = 2 x open-end extension (>= 0.1 mm) and every coupled piece is shortened
+by g/2, so each resonator keeps its model length.  The ABCD model does not include this gap -> small band shift possible; compare with openEMS.
+
+v2.6 - openEMS convergence
+--------------------------
+First v2.5 run hit the 120000-step limit (end criterion -50 dB not reached) and gave |S11| > 0 dB: an unconverged FFT.
+Now: coarser edge cells (larger time step), default 400000 steps / -40 dB, command line  --nts N  --end X , and a passivity check
+(|S11|^2+|S21|^2 <= 1) printed after the run.  Wide (6-15 GHz) sweep of a narrow filter rings long: use --nts 600000 if needed.
+
+v2.7 - openEMS mesh fix
+-----------------------
+The 1/3-2/3 rule was applied without a mesh line ON the copper edge, so every edge snapped to a line 1/3 cell away
+(coupling gap 0.115 mm became ~0.04 mm).  Now each copper edge has a line, with d/3 cells outside and 2d/3 inside the metal.
+
+v2.8 - COMSOL reference case
+----------------------------
+pcb.comsol_reference() = COMSOL "Coupled-Line Bandpass Filter" (3.6 GHz, er 3.38, h 20 mil, w 1.13 mm, gap 0.7 mm, 5 strips).
+  python pcb_openems.py ref ems_comsol_ref.py     then   python ems_comsol_ref.py --run
+Published result: passband 3.4-3.8 GHz, S11 < -20 dB, S21 -35 dB at 3 GHz.  The ABCD model agrees to ~0.05 GHz; use it to check the openEMS set-up.
+
+v2.9 - stair-step layout
+------------------------
+The parallel-coupled BPF layout is now the classic stair-step (Pozar / COMSOL): each strip is offset transversally from the previous one and
+overlaps it over one section; no in-line strips, no end gaps.  Re-export the openEMS script after updating.
+
+v2.10 - openEMS boundaries and ports
+------------------------------------
+Even the COMSOL reference failed (|S|^2 up to 16): the PML (8 cells = ~15 mm at 3-4 GHz) was thicker than the margin to the strips, so it
+overlapped the structure.  Margin is now PML thickness + max(8h, lambda/8); the MSL port boxes run from the domain edge to the feed end
+(tutorial style) with source and measurement plane outside the PML.  Re-export the scripts.
+
+v2.11 - cells across the coupling gap
+-------------------------------------
+COMSOL reference run: passivity OK (1.03) but in-band match poor (S11 -3..-5 dB).  The 0.049 mm outer gaps were only ONE FDTD cell wide
+(cell-size floor).  New option  --gapcells N  (default 2; 3 = finest, 1 = old).  Run time grows ~ N-fold (time step follows the smallest cell).
+  python ems_comsol_ref.py --run --gapcells 2
+
+v2.12 - second reference case (article)
+---------------------------------------
+pcb.article_reference() = Taoufik et al., IJET 2(4) 2013: FR4 er 4.3, h 1.56, 6 GHz, FBW 33 %, n = 3 (w 1.4/2.4 mm, gaps 0.2 / 0.42 mm, L 6 mm).
+  python pcb_openems.py ref2 ems_article_ref.py     then   python ems_article_ref.py --run
+Published: IL ~ -2 dB, RL better than -15 dB, bandwidth ~ 2 GHz.  The ABCD model gives IL -1.9 dB and -3 dB band 5.2-7.3 GHz (as printed gaps).
+Gaps are 0.2 mm (4x wider than the COMSOL case) -> far easier FDTD mesh.
+
+v2.13 - through-line test and mesh convergence option
+-----------------------------------------------------
+  python pcb_openems.py thru ems_thru.py ; python ems_thru.py --run      plain 50-ohm line: S11 should be < -25..-30 dB, S21 ~ -0.3..-0.7 dB
+  python ems_article_ref.py --run --resfactor 2                           twice as fine mesh (8x cells) -> convergence check
+Article-case run (v2.12): converged, passivity 0.84, S11 -19 dB at 6.1 GHz, but stop-band rejection 15-23 dB worse than the ABCD model.
+
+v2.14 - openEMS: reference planes, excitation, end criterion
+------------------------------------------------------------
+Findings from the through-line test: S11 -22 dB flat (port/mesh floor), S21 -1.1 dB vs model -0.5: the reference planes were 4.3 mm out in the
+feed, i.e. ~9 mm of extra line loss was in the measurement but not in the model.
+ * Measurement planes are now the OUTER ends of the 3 mm feed rectangles; the model curves include the same 50-ohm feed lengths (2 x 3 mm).
+ * Gaussian excitation widened (fc = 1.6 x half band, max 0.8 f0): the old one was only -20 dB at the band edges, so the -40 dB truncation
+   noise showed up as a rising stop-band floor (-15..-25 dB) at the edges.
+ * Default end criterion -50 dB (was -40), up to 800000 steps.
+
+v2.15 - diagnostic --drop
+-------------------------
+v2.14 article run: peak S21 -2.1 dB (model -2.3), S11 -24 dB at 6.1 GHz - centre OK; stop-band still 15-23 dB above the model
+(-17.7 dB at 3.5 GHz vs -41).  The excitation/end-criterion explanation was wrong.
+  python ems_article_ref.py --run --drop strip2     removes the middle resonator: shows the leakage that does not go through the chain
+
+v2.16 - ideal curve and z resolution
+------------------------------------
+RO4350B 9.5-10.5 GHz, openEMS v2.15 (stair-step, planes fixed): passivity 0.98, but the band is centred ~3 % low (-3 dB band ~9.35-10.0 GHz,
+S11 -14 dB at 9.65) and only ~65 % as wide as the ideal filter: upper half of the pass band missing.
+ * the comparison plot now also shows the IDEAL lumped S21 (green dashed) = the real target.
+ * substrate cells: 6-16 (was 4-12) chosen from the lateral cell size; 4 cells over 0.508 mm is too coarse for the strip-edge field.
+   (z cells do not change the time step.)   Override:  --nz N
+
+v2.17 - calibration against openEMS
+-----------------------------------
+v2.16 on RO4350B: unchanged vs v2.15 (z resolution is not the cause); article case also unchanged (<= 3 dB).  The EM result is the truth:
+-3 dB band ~9.38-9.85 GHz (ideal 9.5-10.5), centre ~3 % low -> the ABCD model overestimates the coupling and the resonator length.
+New (pcb_calib.py + PCB window, section "4 openEMS correction"):
+  1. Design the BPF, "Export openEMS script", run it  ->  NAME_result.csv
+  2. "Calibrate from openEMS result (csv) ..." fits an effective length / coupling strength of the ABCD model to the simulation and sets
+     "Length factor" / "Coupling factor" (physical layout correction, relative to the tuned design); the design is redone.
+  3. Export the script again, run, check; repeat once if needed.   (The CSV must belong to the design currently shown.)
+Self-test with a synthetic 'EM' (length +3.5 %, coupling -38 %): factors recovered to 0.1 %, residual 0.03 dB.
+The ABCD model curves of a corrected design are shifted from the ideal on purpose - the openEMS curve is the one that should match the green target.
+
+v2.18 - openEMS calibration study (RO4350B 5/10 GHz, RO3003 15 GHz, FR4 6 GHz; n=3)
+  With the stair-step layout, a coupling factor ~0.63 (FBW <= 10 %) matches the EM -3 dB bandwidth; ~0.8 for FBW 33 %.  Length factor ~0.994.
+  Higher factors (> ~0.9) give narrow, badly matched bands (gaps ~0.1 mm are poorly resolved).  Button "Apply empirical factors" sets them.
+  Fit-based calibration (pcb_calib) is unreliable when the EM response differs strongly from the ABCD model; prefer direct EM sweeps.
+
+v2.19 - coupling factor also depends on order: n=5 (10 % FBW) needs ~0.80 (BW 1.01 of target, S11 mean -17 dB); n=3 needs 0.63.
+
+v2.20 - KiCad export (pcb_kicad.py, button 'Export KiCad PCB'): F.Cu rectangles, B.Cu ground, Edge.Cuts, stackup; feeds end on the board edge. Copper is graphic (no net): add edge-launch pads/connector in KiCad.
+
+v2.21 - KiCad export: each connected conductor is ONE zone polygon (overlapping pieces merged); as_zone=False gives gr_poly.
